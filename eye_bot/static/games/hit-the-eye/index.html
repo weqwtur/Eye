@@ -74,7 +74,7 @@
   <section class="screen" id="start">
     <div class="hero" aria-hidden="true"><i class="l"></i><i></i><i class="l"></i><i></i><i class="l"></i><i></i><i class="l"></i><i></i><i class="l"></i></div>
     <h1>Flash</h1>
-    <p>Squares light up for a moment. Remember them, then tap them. Tap again to undo. Levels grow slowly. Three misses on one level end the game.</p>
+    <p>Squares light up for a moment. Tap them from memory. Right ones stay, three misses on a level cost a heart.</p>
     <button class="cta" id="play" type="button">Play</button>
     <p id="bestLine"></p>
   </section>
@@ -95,16 +95,16 @@
   "use strict";
   var $ = function (id) { return document.getElementById(id); };
   var wrap = $("wrap"), board = $("board");
+  var vib = function (p) { if (navigator.vibrate) navigator.vibrate(p); };
 
   var state = "idle", level = 1, lives = 3, score = 0, best = 0, perfect = 0, slipped = false;
-  var cells = [], set = {}, k = 0, run = 0, prevSize = 0;
+  var cells = [], set = {}, k = 0, locked = 0, picked = 0, run = 0, prevSize = 0, timer = 0, misses = 0;
   try { best = +localStorage.getItem("flash-best") || 0; } catch (e) {}
 
   function mult() { return Math.min(5, 1 + Math.floor(perfect / 2)); }
   function cfg() {
     var size = level <= 3 ? 3 : level <= 8 ? 4 : level <= 15 ? 5 : 6;
-    var cap = Math.floor(size * size * 0.4);
-    var n = Math.min(cap, 2 + Math.ceil(level / 2));
+    var n = Math.min(Math.floor(size * size * 0.4), 2 + Math.ceil(level / 2));
     return { size: size, k: n, show: Math.max(600, 400 + n * 110 - level * 5) };
   }
 
@@ -114,6 +114,7 @@
     $("lives").textContent = [0, 1, 2].map(function (i) { return i < lives ? "●" : "○"; }).join("");
     if (status !== undefined) $("status").textContent = status;
   }
+  function left() { return k - locked - picked; }
 
   function build(size) {
     board.innerHTML = "";
@@ -121,22 +122,24 @@
     cells = [];
     for (var i = 0; i < size * size; i++) {
       var c = document.createElement("button");
-      c.type = "button"; c.className = "cell"; c.dataset.i = i;
+      c.type = "button"; c.className = "cell enter"; c.dataset.i = i;
+      c.style.animationDelay = (i * (size > 4 ? 10 : 18)) + "ms";
       c.setAttribute("aria-label", "Square " + (i + 1));
       c.addEventListener("click", onTap);
-      c.classList.add("enter"); c.style.animationDelay = (i * (size > 4 ? 10 : 18)) + "ms";
       board.appendChild(c); cells.push(c);
     }
+    setTimeout(function () { cells.forEach(function (x) { x.classList.remove("enter"); x.style.animationDelay = ""; }); }, 900);
   }
 
+  // ---------- round ----------
   function round() {
     var c = cfg(), id = ++run;
-    k = c.k; picked = 0; slipped = false; set = {};
+    k = c.k; locked = 0; picked = 0; misses = 0; slipped = false; set = {};
+    clearTimeout(timer);
     build(c.size);
     var grew = prevSize > 0 && c.size > prevSize;
     prevSize = c.size;
     if (grew) { board.classList.remove("grow"); void board.offsetWidth; board.classList.add("grow"); }
-    setTimeout(function () { cells.forEach(function (x) { x.classList.remove("enter"); x.style.animationDelay = ""; }); }, 900);
     while (Object.keys(set).length < k) set[Math.floor(Math.random() * cells.length)] = true;
     state = "show";
     hud(grew ? "Bigger grid" : "Level " + level);
@@ -148,64 +151,78 @@
         if (id !== run) return;
         for (var i in set) cells[i].classList.remove("lit");
         state = "input";
-        hud("0 / " + k);
+        hud(left() + " left");
       }, c.show);
     }, 600);
   }
 
-  var picked = 0;
-  var timer = 0;
-
+  // ---------- input ----------
   function onTap(e) {
     if (state !== "input") return;
     var el = e.currentTarget;
-    if (navigator.vibrate) navigator.vibrate(8);
+    if (el.classList.contains("ok")) return;
     if (el.classList.contains("sel")) { el.classList.remove("sel"); picked--; }
-    else if (picked < k) { el.classList.add("sel"); picked++; }
+    else if (left() > 0) { el.classList.add("sel"); picked++; }
     else return;
-    hud(picked + " / " + k);
+    vib(8);
     clearTimeout(timer);
-    if (picked === k) {
-      var ok = cells.every(function (c, i) { return !c.classList.contains("sel") || set[i]; });
-      if (ok) timer = setTimeout(check, 120);
-      else { hud("Not quite"); timer = setTimeout(check, 1800); }
-    }
+    hud(left() + " left");
+    if (left() === 0) timer = setTimeout(submit, 180);   // short window to undo
   }
 
-  function check() {
+  function submit() {
     if (state !== "input") return;
-    state = "resolving"; clearTimeout(timer);
-    var allOk = true;
+    state = "resolving";
+    var wrong = [];
     cells.forEach(function (c, i) {
-      var sel = c.classList.contains("sel");
-      if (sel) { c.classList.remove("sel"); c.classList.add(set[i] ? "ok" : "bad"); if (!set[i]) allOk = false; }
-      else if (set[i]) c.classList.add("reveal");
+      if (!c.classList.contains("sel")) return;
+      c.classList.remove("sel");
+      if (set[i]) { c.classList.add("ok"); locked++; } else { c.classList.add("bad"); wrong.push(c); }
     });
-    if (allOk) {
-      score += k * 10 * mult();
-      if (!slipped) perfect++;
-      level++; lives = 3;
-      if (navigator.vibrate) navigator.vibrate([15, 40, 15]);
-      cells.forEach(function (c, i) { c.style.animationDelay = (i * 16) + "ms"; c.classList.add("wave"); });
-      hud("Nice");
-      setTimeout(round, 650);
-    } else {
-      lives--; perfect = 0; slipped = true;
-      board.classList.remove("shake"); void board.offsetWidth; board.classList.add("shake");
-      if (navigator.vibrate) navigator.vibrate(40);
-      hud("Missed");
-      if (lives <= 0) setTimeout(gameOver, 1200);
-      else setTimeout(round, 1200);
+    picked = 0;
+
+    if (!wrong.length) return win();
+
+    // a miss only counts; three misses on one level cost a heart
+    misses++; perfect = 0; slipped = true;
+    board.classList.remove("shake"); void board.offsetWidth; board.classList.add("shake");
+    vib(40);
+
+    if (misses < 3) {
+      hud("Missed " + misses + " / 3");
+      return setTimeout(function () {
+        wrong.forEach(function (c) { c.classList.remove("bad"); });
+        state = "input";
+        hud(left() + " left");
+      }, 600);
     }
+
+    // third miss: show the answer, lose a heart, replay the level
+    lives--;
+    hud("Missed 3 / 3");
+    cells.forEach(function (c, i) { if (set[i] && !c.classList.contains("ok")) c.classList.add("reveal"); });
+    setTimeout(lives <= 0 ? gameOver : round, 1300);
   }
 
+  function win() {
+    score += k * 10 * mult();
+    if (!slipped) perfect++;
+    if (level % 5 === 0 && lives < 3) lives++;           // a heart back every 5 levels
+    level++;
+    vib([15, 40, 15]);
+    cells.forEach(function (c, i) { c.style.animationDelay = (i * 16) + "ms"; c.classList.add("wave"); });
+    hud("Nice");
+    setTimeout(round, 700);
+  }
+
+  // ---------- flow ----------
   function startGame() {
     level = 1; lives = 3; score = 0; perfect = 0; prevSize = 0;
     wrap.classList.add("playing");
     $("over").hidden = true;
     round();
   }
-
+  function bestLine() { $("bestLine").textContent = best ? "Best " + best : ""; }
   function gameOver() {
     state = "over"; run++;
     var record = score > best;
@@ -219,7 +236,6 @@
     $("over").hidden = false;
   }
 
-  function bestLine() { $("bestLine").textContent = best ? "Best " + best : ""; }
   bestLine();
   $("play").addEventListener("click", startGame);
   $("again").addEventListener("click", startGame);
